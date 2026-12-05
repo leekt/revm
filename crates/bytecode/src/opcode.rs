@@ -571,7 +571,7 @@ opcodes! {
     0xA4 => LOG4 => stack_io(6, 0);
     // 0xA5
     // 0xA6
-    // 0xA7
+    0xA7 => SETCODEFROM => stack_io(1, 1);
     // 0xA8
     // 0xA9
     // EIP-8141 frame transactions. APPROVE exits the frame like RETURN, so it is
@@ -588,10 +588,10 @@ opcodes! {
     0xB3 => FRAMEPARAM => stack_io(2, 1);
     0xB4 => SIGPARAM => stack_io(2, 1);
     0xB5 => SIGDATACOPY => stack_io(4, 0);
-    0xB6 => RECENTROOTREFLOAD => stack_io(2, 1);
-    0xB7 => TXTRACE => stack_io(2, 1);
-    0xB8 => TXDIFF => stack_io(3, 1);
-    0xB9 => EVENTDATACOPY => stack_io(4, 0);
+    0xB6 => TXTRACE => stack_io(2, 1);
+    0xB7 => EVENTDATACOPY => stack_io(4, 0);
+    // 0xB8
+    // 0xB9
     // 0xBA
     // 0xBB
     // 0xBC
@@ -733,8 +733,8 @@ mod tests {
         for _ in OPCODE_INFO.into_iter().flatten() {
             opcode_num += 1;
         }
-        // 154 upstream and eleven frame/fixture opcodes.
-        assert_eq!(opcode_num, 165);
+        // 154 upstream, nine EIP-8141/EIP-7906 frame opcodes and EIP-8298 SETCODEFROM.
+        assert_eq!(opcode_num, 164);
     }
 
     #[test]
@@ -818,16 +818,15 @@ mod tests {
     }
 
     #[test]
-    fn combined_pfi_opcode_metadata() {
-        for (byte, name, inputs, outputs) in [
-            (0xB6, "RECENTROOTREFLOAD", 2, 1),
-            (0xB7, "TXTRACE", 2, 1),
-            (0xB8, "TXDIFF", 3, 1),
-            (0xB9, "EVENTDATACOPY", 4, 0),
-        ] {
+    fn eip7906_opcode_metadata() {
+        for (byte, name, inputs, outputs) in
+            [(0xB6, "TXTRACE", 2, 1), (0xB7, "EVENTDATACOPY", 4, 0)]
+        {
             let opcode = OpCode::new(byte).unwrap();
             assert_eq!(opcode.as_str(), name);
             assert_eq!(opcode.input_output(), (inputs, outputs));
         }
+        assert!(OpCode::new(0xB8).is_none());
+        assert!(OpCode::new(0xB9).is_none());
     }
 }

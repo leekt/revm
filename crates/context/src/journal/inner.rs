@@ -117,6 +117,14 @@ pub struct JournalInner<ENTRY> {
     #[doc(hidden)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub frame_transaction: FrameTransactionJournal,
+    /// Accounts that recorded an [EIP-8298] pending code since the last write.
+    ///
+    /// Not reverted: an entry whose pending code was reverted is skipped when the
+    /// pending codes are written. Duplicates are allowed.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub pending_code_addresses: Vec<Address>,
 }
 
 impl<ENTRY: JournalEntryTr> Default for JournalInner<ENTRY> {
@@ -142,6 +150,7 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
             warm_addresses: WarmAddresses::new(),
             selfdestructed_addresses: Vec::new(),
             frame_transaction: FrameTransactionJournal::default(),
+            pending_code_addresses: Vec::new(),
         }
     }
 
@@ -338,7 +347,9 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
             warm_addresses,
             selfdestructed_addresses,
             frame_transaction,
+            pending_code_addresses,
         } = self;
+        pending_code_addresses.clear();
         // Cfg and state are not changed. They are always set again before execution.
         let _ = cfg;
         let _ = state;
@@ -372,7 +383,9 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
             warm_addresses,
             selfdestructed_addresses,
             frame_transaction,
+            pending_code_addresses,
         } = self;
+        pending_code_addresses.clear();
         let is_spurious_dragon_enabled = cfg.spec.is_enabled_in(SPURIOUS_DRAGON);
         // iterate over all journals entries and revert our global state
         journal.drain(..).rev().for_each(|entry| {
@@ -408,7 +421,9 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
             warm_addresses,
             selfdestructed_addresses,
             frame_transaction,
+            pending_code_addresses,
         } = self;
+        pending_code_addresses.clear();
         // Clear coinbase address warming for next tx
         warm_addresses.clear_coinbase_and_access_list();
         selfdestructed_addresses.clear();
@@ -602,6 +617,45 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
 
         account.info.code_hash = hash;
         account.info.code = Some(code);
+    }
+
+    /// Sets (or clears) the [EIP-8298] pending code of a loaded account, journaling the
+    /// previous value.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[inline]
+    pub fn set_pending_code(&mut self, address: Address, pending: Option<(B256, Bytecode)>) {
+        let account = self
+            .state
+            .get_mut(&address)
+            .expect("pending code account must be loaded");
+        if pending.is_some() {
+            self.pending_code_addresses.push(address);
+        }
+        let had_pending = account.replace_pending_code(pending);
+        self.journal
+            .push(ENTRY::pending_code_changed(address, had_pending));
+    }
+
+    /// Writes every [EIP-8298] pending code hash and clears it. Called when a top-level
+    /// frame ends successfully. A pending hash equal to the current code hash writes
+    /// nothing. Writes are journaled code changes.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    pub fn apply_pending_codes(&mut self) {
+        for address in mem::take(&mut self.pending_code_addresses) {
+            let Some(account) = self.state.get_mut(&address) else {
+                continue;
+            };
+            // Clearing needs no journal entry: reverting past this point also reverts
+            // the recording, which restores the earlier (absent) pending code.
+            let Some((hash, code)) = account.replace_pending_code(None) else {
+                continue;
+            };
+            if account.info.code_hash != hash {
+                self.set_code_with_hash(address, code, hash);
+            }
+        }
     }
 
     /// Use it only if you know that acc is warm.

@@ -468,6 +468,23 @@ impl<
         self.cfg().is_amsterdam_eip8037_enabled()
     }
 
+    fn is_eip8298_enabled(&self) -> bool {
+        self.cfg().is_eip8298_enabled() && self.cfg().spec().into().is_enabled_in(SpecId::PRAGUE)
+    }
+
+    fn is_created_in_current_tx(&self, address: Address) -> bool {
+        self.journal().is_created_in_current_tx(address)
+    }
+
+    fn pending_code_hash(&self, address: Address) -> Option<B256> {
+        self.journal().pending_code(address).map(|(hash, _)| hash)
+    }
+
+    fn set_pending_code(&mut self, address: Address, hash: B256, code: state::Bytecode) {
+        self.journal_mut()
+            .set_pending_code(address, Some((hash, code)));
+    }
+
     fn block_number(&self) -> U256 {
         self.block().number()
     }

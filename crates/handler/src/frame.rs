@@ -667,6 +667,26 @@ pub fn return_create<CTX: ContextTr>(
         return;
     }
 
+    // EIP-8298: code adopted by the initcode is installed instead of returned code.
+    // Whether a code hash is pending is decided first; the return data is then only
+    // checked for emptiness. No code-deposit gas is charged.
+    if let Some((hash, code)) = journal.pending_code(address) {
+        if !interpreter_result.output.is_empty() {
+            // Discards every change of the creation frame, the pending hash included.
+            journal.checkpoint_revert(checkpoint);
+            interpreter_result.result = InstructionResult::InvalidFEOpcode;
+            return;
+        }
+        journal.set_pending_code(address, None);
+        journal.checkpoint_commit();
+        // Report the installed code as the creation's deployed code. A CREATE opcode
+        // still leaves the caller's return data buffer empty.
+        interpreter_result.output = code.original_bytes();
+        journal.set_code_with_hash(address, code, hash);
+        interpreter_result.result = InstructionResult::Return;
+        return;
+    }
+
     // EIP-170: Contract code size limit to 0x6000 (~25kb)
     // EIP-7954 increased this limit to 0x10000 (64kb).
     // This must be checked BEFORE charging state gas for code deposit,

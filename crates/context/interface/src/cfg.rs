@@ -113,6 +113,13 @@ pub trait Cfg {
     fn is_eip8151_enabled(&self) -> bool {
         false
     }
+
+    /// Returns whether experimental EIP-8298 `SETCODEFROM` is explicitly enabled.
+    ///
+    /// Callers must also require Prague or later before activating the EIP.
+    fn is_eip8298_enabled(&self) -> bool {
+        false
+    }
 }
 
 /// What bytecode analysis to perform

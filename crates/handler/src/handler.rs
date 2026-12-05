@@ -558,6 +558,13 @@ pub trait Handler {
     ) -> Result<(), Self::Error> {
         let instruction_result = frame_result.instruction_result();
 
+        // EIP-8298: a top-level frame that ends without reverting or halting writes
+        // the pending code hashes. In a frame transaction this runs once per frame.
+        // Before EIP-6780 deletion, which happens when the state is finalized.
+        if instruction_result.is_ok() {
+            evm.ctx().journal_mut().apply_pending_codes();
+        }
+
         // All regular gas was forwarded to the first frame: consume it on the
         // transaction-level gas; the settle below returns the frame's unused
         // part.

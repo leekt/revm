@@ -9,6 +9,8 @@ extern crate alloc as std;
 
 /// EVM execution API traits and implementations.
 pub mod api;
+#[cfg(test)]
+mod eip8298_tests;
 /// Core EVM traits for execution and frame management.
 pub mod evm;
 /// EVM execution logic and utilities.

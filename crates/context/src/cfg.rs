@@ -154,6 +154,12 @@ pub struct CfgEnv<SPEC = SpecId> {
     /// `false` because EIP-8151 is not assigned to an active hard fork.
     #[cfg_attr(feature = "serde", serde(default))]
     pub enable_eip8151: bool,
+    /// Enables experimental EIP-8298 `SETCODEFROM` (opcode `0xA7`).
+    ///
+    /// The feature additionally requires Prague or later and defaults to
+    /// `false` because EIP-8298 is not assigned to an active hard fork.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub enable_eip8298: bool,
     /// Disables EIP-7708 (ETH transfers emit logs).
     ///
     /// By default, it is set to `false`.
@@ -289,6 +295,7 @@ impl<SPEC> CfgEnv<SPEC> {
             enable_amsterdam_eip8037: self.enable_amsterdam_eip8037,
             enable_amsterdam_eip2780: self.enable_amsterdam_eip2780,
             enable_eip8151: self.enable_eip8151,
+            enable_eip8298: self.enable_eip8298,
             amsterdam_eip7708_disabled: self.amsterdam_eip7708_disabled,
             amsterdam_eip8246_delayed_clear_disabled: self.amsterdam_eip8246_delayed_clear_disabled,
         }
@@ -349,6 +356,12 @@ impl<SPEC> CfgEnv<SPEC> {
         self.enable_eip8151 = enable;
         self
     }
+
+    /// Sets the experimental EIP-8298 flag.
+    pub const fn with_enable_eip8298(mut self, enable: bool) -> Self {
+        self.enable_eip8298 = enable;
+        self
+    }
 }
 
 impl<SPEC: Into<SpecId> + Clone> CfgEnv<SPEC> {
@@ -387,6 +400,7 @@ impl<SPEC: Into<SpecId> + Clone> CfgEnv<SPEC> {
             enable_amsterdam_eip8037: is_amsterdam,
             enable_amsterdam_eip2780: is_amsterdam,
             enable_eip8151: false,
+            enable_eip8298: false,
             amsterdam_eip7708_disabled: false,
             amsterdam_eip8246_delayed_clear_disabled: false,
         }
@@ -616,6 +630,10 @@ impl<SPEC: Into<SpecId> + Clone> Cfg for CfgEnv<SPEC> {
 
     fn is_eip8151_enabled(&self) -> bool {
         self.enable_eip8151
+    }
+
+    fn is_eip8298_enabled(&self) -> bool {
+        self.enable_eip8298
     }
 }
 

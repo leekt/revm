@@ -64,6 +64,12 @@ pub trait LegacyBytecode {
     fn bytecode_len(&self) -> usize;
     /// Returns current bytecode original slice. Used in [`bytecode::opcode::CODECOPY`] opcode.
     fn bytecode_slice(&self) -> &[u8];
+    /// Returns the hash of the code loaded for the frame, as recorded when the frame was
+    /// entered, without hashing. `None` if it was not recorded (e.g. `CREATE` initcode).
+    /// Used by EIP-8298 `SETCODEFROM`.
+    fn bytecode_hash(&self) -> Option<B256> {
+        None
+    }
 }
 
 /// Trait for Interpreter to be able to jump

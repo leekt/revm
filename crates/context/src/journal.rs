@@ -448,6 +448,32 @@ impl<DB: Database, ENTRY: JournalEntryTr> JournalTr for Journal<DB, ENTRY> {
     }
 
     #[inline]
+    fn is_created_in_current_tx(&self, address: Address) -> bool {
+        self.inner
+            .state
+            .get(&address)
+            .is_some_and(|account| account.is_created_locally())
+    }
+
+    #[inline]
+    fn pending_code(&self, address: Address) -> Option<(B256, Bytecode)> {
+        self.inner
+            .state
+            .get(&address)
+            .and_then(|account| account.pending_code().cloned())
+    }
+
+    #[inline]
+    fn set_pending_code(&mut self, address: Address, pending: Option<(B256, Bytecode)>) {
+        self.inner.set_pending_code(address, pending);
+    }
+
+    #[inline]
+    fn apply_pending_codes(&mut self) {
+        self.inner.apply_pending_codes();
+    }
+
+    #[inline]
     fn create_account_checkpoint(
         &mut self,
         caller: Address,

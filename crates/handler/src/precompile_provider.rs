@@ -1,16 +1,16 @@
 use auto_impl::auto_impl;
 use context::{Cfg, LocalContextTr};
-use context_interface::{
-    cfg::gas::{COLD_ACCOUNT_ACCESS_COST, WARM_STORAGE_READ_COST},
-    host::LoadError,
-    ContextTr, JournalTr,
-};
+use context_interface::{host::LoadError, ContextTr, JournalTr};
 use interpreter::{CallInputs, Gas, InstructionResult, InterpreterResult};
 use precompile::{
     secp256k1::is_ecrecover_code_eligible, PrecompileHalt, PrecompileId, PrecompileOutput,
     PrecompileSpecId, PrecompileStatus, Precompiles,
 };
-use primitives::{hardfork::SpecId, Address, AddressSet, Bytes};
+use primitives::{
+    eip8038::{COLD_ACCOUNT_ACCESS, WARM_ACCESS},
+    hardfork::SpecId,
+    Address, AddressSet, Bytes,
+};
 use std::string::{String, ToString};
 
 /// Provider for precompiled contracts in the EVM.
@@ -167,55 +167,54 @@ impl<CTX: ContextTr> PrecompileProvider<CTX> for EthPrecompiles {
         if is_eip8151_enabled
             && matches!(precompile.id(), PrecompileId::EcRec)
             && output.is_success()
+            && output.bytes.len() == 32
         {
-            if output.bytes.is_empty() {
-                output.bytes = Bytes::from_static(&[0; 32]);
-            } else if output.bytes.len() == 32 {
-                let recovered_address = Address::from_slice(&output.bytes[12..]);
-                let warm_gas_used = output.gas_used + WARM_STORAGE_READ_COST;
-                let cold_gas_used = output.gas_used + COLD_ACCOUNT_ACCESS_COST;
+            // EIP-8151: a failed recovery keeps its empty output and base gas. A
+            // successful one pays the EIP-8038 account access (cold or warm) plus one
+            // WARM_ACCESS code-query fee before the account is warmed or read.
+            let recovered_address = Address::from_slice(&output.bytes[12..]);
+            let warm_gas_used = output.gas_used + WARM_ACCESS + WARM_ACCESS;
+            let cold_gas_used = output.gas_used + COLD_ACCOUNT_ACCESS + WARM_ACCESS;
 
-                if inputs.gas_limit < warm_gas_used {
-                    output = PrecompileOutput::halt(PrecompileHalt::OutOfGas, inputs.reservoir);
-                } else {
-                    let account = match context.load_account_info_skip_cold_load(
-                        recovered_address,
-                        true,
-                        inputs.gas_limit < cold_gas_used,
-                    ) {
-                        Ok(account) => account,
-                        Err(LoadError::ColdLoadSkipped) => {
-                            output =
-                                PrecompileOutput::halt(PrecompileHalt::OutOfGas, inputs.reservoir);
-                            return Ok(Some(precompile_output_to_interpreter_result(
-                                output,
-                                inputs.gas_limit,
-                            )));
-                        }
-                        Err(LoadError::DBError) => {
-                            return Ok(Some(InterpreterResult::new(
-                                InstructionResult::FatalExternalError,
-                                Bytes::new(),
-                                Gas::new_with_regular_gas_and_reservoir(
-                                    inputs.gas_limit,
-                                    inputs.reservoir,
-                                ),
-                            )));
-                        }
-                    };
-
-                    output.gas_used = if account.is_cold {
-                        cold_gas_used
-                    } else {
-                        warm_gas_used
-                    };
-                    let raw_code = account
-                        .code
-                        .as_ref()
-                        .map_or(&[][..], |code| code.original_byte_slice());
-                    if !is_ecrecover_code_eligible(raw_code) {
-                        output.bytes = Bytes::from_static(&[0; 32]);
+            if inputs.gas_limit < warm_gas_used {
+                output = PrecompileOutput::halt(PrecompileHalt::OutOfGas, inputs.reservoir);
+            } else {
+                let account = match context.load_account_info_skip_cold_load(
+                    recovered_address,
+                    true,
+                    inputs.gas_limit < cold_gas_used,
+                ) {
+                    Ok(account) => account,
+                    Err(LoadError::ColdLoadSkipped) => {
+                        output = PrecompileOutput::halt(PrecompileHalt::OutOfGas, inputs.reservoir);
+                        return Ok(Some(precompile_output_to_interpreter_result(
+                            output,
+                            inputs.gas_limit,
+                        )));
                     }
+                    Err(LoadError::DBError) => {
+                        return Ok(Some(InterpreterResult::new(
+                            InstructionResult::FatalExternalError,
+                            Bytes::new(),
+                            Gas::new_with_regular_gas_and_reservoir(
+                                inputs.gas_limit,
+                                inputs.reservoir,
+                            ),
+                        )));
+                    }
+                };
+
+                output.gas_used = if account.is_cold {
+                    cold_gas_used
+                } else {
+                    warm_gas_used
+                };
+                let raw_code = account
+                    .code
+                    .as_ref()
+                    .map_or(&[][..], |code| code.original_byte_slice());
+                if !is_ecrecover_code_eligible(raw_code) {
+                    output.bytes = Bytes::new();
                 }
             }
         }
@@ -403,7 +402,7 @@ mod tests {
     }
 
     /// Stateful expectations are pinned to
-    /// ethereum/EIPs@bf7a4067f263bf7ce01c1511de48473e281d885d.
+    /// the current EIP-8151 master text (empty output, EIP-8038 access gas).
     #[test]
     fn eip8151_invalid_recovery_keeps_legacy_gas_and_skips_state() {
         let mut context = eip8151_context(SpecId::PRAGUE, true, InMemoryDB::default());
@@ -428,7 +427,7 @@ mod tests {
         );
         assert_eq!(exact_base.result, InstructionResult::Return);
         assert_eq!(exact_base.gas.total_gas_spent(), 3_000);
-        assert_eq!(exact_base.output, Bytes::from_static(&[0; 32]));
+        assert_eq!(exact_base.output, Bytes::new());
         assert!(context.journal().evm_state().is_empty());
     }
 
@@ -446,19 +445,19 @@ mod tests {
             &mut warm_context,
             &mut precompiles,
             valid_ecrecover_input(),
-            3_099,
+            3_199,
         );
         assert_eq!(warm_oog.result, InstructionResult::PrecompileOOG);
-        assert_eq!(warm_oog.gas.total_gas_spent(), 3_099);
+        assert_eq!(warm_oog.gas.total_gas_spent(), 3_199);
 
         let warm = run_ecrecover(
             &mut warm_context,
             &mut precompiles,
             valid_ecrecover_input(),
-            3_100,
+            3_200,
         );
         assert_eq!(warm.result, InstructionResult::Return);
-        assert_eq!(warm.gas.total_gas_spent(), 3_100);
+        assert_eq!(warm.gas.total_gas_spent(), 3_200);
         assert_eq!(warm.output, recovered_output());
 
         let mut cold_context = eip8151_context(SpecId::PRAGUE, true, InMemoryDB::default());
@@ -466,10 +465,10 @@ mod tests {
             &mut cold_context,
             &mut precompiles,
             valid_ecrecover_input(),
-            5_599,
+            6_099,
         );
         assert_eq!(cold_oog.result, InstructionResult::PrecompileOOG);
-        assert_eq!(cold_oog.gas.total_gas_spent(), 5_599);
+        assert_eq!(cold_oog.gas.total_gas_spent(), 6_099);
         assert!(
             !cold_context
                 .journal()
@@ -482,10 +481,10 @@ mod tests {
             &mut cold_context,
             &mut precompiles,
             valid_ecrecover_input(),
-            5_600,
+            6_100,
         );
         assert_eq!(cold.result, InstructionResult::Return);
-        assert_eq!(cold.gas.total_gas_spent(), 5_600);
+        assert_eq!(cold.gas.total_gas_spent(), 6_100);
         assert_eq!(cold.output, recovered_output());
     }
 
@@ -599,15 +598,15 @@ mod tests {
                 &mut context,
                 &mut precompiles,
                 valid_ecrecover_input(),
-                5_600,
+                6_100,
             );
 
             assert_eq!(result.result, InstructionResult::Return, "{case}");
-            assert_eq!(result.gas.total_gas_spent(), 5_600, "{case}");
+            assert_eq!(result.gas.total_gas_spent(), 6_100, "{case}");
             let expected = if allowed {
                 recovered_output()
             } else {
-                Bytes::from_static(&[0; 32])
+                Bytes::new()
             };
             assert_eq!(result.output, expected, "{case}");
         }
@@ -628,21 +627,21 @@ mod tests {
             &mut context,
             &mut precompiles,
             valid_ecrecover_input(),
-            5_600,
+            6_100,
         );
         let warm = run_ecrecover(
             &mut context,
             &mut precompiles,
             valid_ecrecover_input(),
-            3_100,
+            3_200,
         );
 
         assert_eq!(cold.result, InstructionResult::Return);
-        assert_eq!(cold.gas.total_gas_spent(), 5_600);
-        assert_eq!(cold.output, Bytes::from_static(&[0; 32]));
+        assert_eq!(cold.gas.total_gas_spent(), 6_100);
+        assert_eq!(cold.output, Bytes::new());
         assert_eq!(warm.result, InstructionResult::Return);
-        assert_eq!(warm.gas.total_gas_spent(), 3_100);
-        assert_eq!(warm.output, Bytes::from_static(&[0; 32]));
+        assert_eq!(warm.gas.total_gas_spent(), 3_200);
+        assert_eq!(warm.output, Bytes::new());
     }
 
     #[test]
@@ -665,7 +664,7 @@ mod tests {
             &mut context,
             &mut precompiles,
             valid_ecrecover_input(),
-            5_600,
+            6_100,
         );
 
         assert_eq!(result.output, recovered_output());
@@ -689,7 +688,7 @@ mod tests {
             &mut context,
             &mut precompiles,
             valid_ecrecover_input(),
-            5_600,
+            6_100,
         );
         assert_eq!(first.result, InstructionResult::Return);
         context.journal_mut().checkpoint_revert(checkpoint);
@@ -698,10 +697,10 @@ mod tests {
             &mut context,
             &mut precompiles,
             valid_ecrecover_input(),
-            5_599,
+            6_099,
         );
         assert_eq!(after_revert.result, InstructionResult::PrecompileOOG);
-        assert_eq!(after_revert.gas.total_gas_spent(), 5_599);
+        assert_eq!(after_revert.gas.total_gas_spent(), 6_099);
     }
 
     #[test]
@@ -719,7 +718,7 @@ mod tests {
             3_000,
         );
         assert_eq!(invalid.result, InstructionResult::Return);
-        assert_eq!(invalid.output, Bytes::from_static(&[0; 32]));
+        assert_eq!(invalid.output, Bytes::new());
         assert_eq!(invalid_context.error, Ok(()));
         assert_eq!(invalid_context.db().basic_calls, 0);
 

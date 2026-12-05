@@ -68,6 +68,13 @@ pub trait JournalEntryTr {
     /// empty.
     fn code_changed(address: Address, had_code_hash: B256, had_code: Option<Bytecode>) -> Self;
 
+    /// Creates a journal entry for when an account's [EIP-8298] pending code changes.
+    ///
+    /// Records the previous pending code hash and bytecode for reverting.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    fn pending_code_changed(address: Address, had_pending: Option<(B256, Bytecode)>) -> Self;
+
     /// Reverts the state change recorded by this journal entry
     ///
     /// More information on what is reverted can be found in [`JournalEntry`] enum.
@@ -235,6 +242,15 @@ pub enum JournalEntry {
         /// Previous bytecode of the account (`None` if it was not loaded).
         had_code: Option<Bytecode>,
     },
+    /// EIP-8298 pending code changed
+    /// Action: `SETCODEFROM` recorded (or a write cleared) the pending code hash
+    /// Revert: Restore the previous pending code hash, if any.
+    PendingCodeChange {
+        /// Address of the account whose pending code changed.
+        address: Address,
+        /// Previous pending code hash and bytecode.
+        had_pending: Option<(B256, Bytecode)>,
+    },
 }
 
 impl JournalEntryTr for JournalEntry {
@@ -318,6 +334,13 @@ impl JournalEntryTr for JournalEntry {
             address,
             had_code_hash,
             had_code,
+        }
+    }
+
+    fn pending_code_changed(address: Address, had_pending: Option<(B256, Bytecode)>) -> Self {
+        JournalEntry::PendingCodeChange {
+            address,
+            had_pending,
         }
     }
 
@@ -448,6 +471,15 @@ impl JournalEntryTr for JournalEntry {
                 let acc = state.get_mut(&address).unwrap();
                 acc.info.code_hash = had_code_hash;
                 acc.info.code = had_code;
+            }
+            JournalEntry::PendingCodeChange {
+                address,
+                had_pending,
+            } => {
+                state
+                    .get_mut(&address)
+                    .unwrap()
+                    .replace_pending_code(had_pending);
             }
         }
     }

@@ -198,6 +198,10 @@ impl LegacyBytecode for ExtBytecode {
     fn bytecode_slice(&self) -> &[u8] {
         self.base.original_byte_slice()
     }
+
+    fn bytecode_hash(&self) -> Option<B256> {
+        self.bytecode_hash
+    }
 }
 
 #[cfg(test)]

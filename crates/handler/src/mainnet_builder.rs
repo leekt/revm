@@ -1592,7 +1592,6 @@ mod test {
         let mut frame_context =
             matching_context(EEADDRESS, matching_frame(EEADDRESS, FFADDRESS, gas_limit));
         frame_context.blob_count = 1;
-        frame_context.max_fee_per_blob_gas = U256::from(1u64);
         let _guard = install_frame_tx_context(frame_context);
         let ctx = Context::mainnet()
             .modify_cfg_chained(|cfg| cfg.set_spec_and_mainnet_gas_params(SpecId::PRAGUE))
@@ -1789,7 +1788,7 @@ mod test {
         let mut initial_frame = matching_frame(caller, target, gas_limit);
         initial_frame.mode = 1;
         let mut initial_context = matching_context(caller, initial_frame);
-        initial_context.max_fee_per_gas = U256::from(7u64);
+        initial_context.gas_price = U256::from(7u64);
         let changed_context = matching_context(
             caller,
             matching_frame(caller, Address::repeat_byte(0x99), gas_limit - 1),
@@ -1860,7 +1859,7 @@ mod test {
             ctx,
             FrameTxContext {
                 sender: caller,
-                max_fee_per_gas: U256::from(7u64),
+                gas_price: U256::from(7u64),
                 frames: vec![matching_frame(caller, target, gas_limit)],
                 ..Default::default()
             },

@@ -18,7 +18,7 @@ pub use types::{EvmState, EvmStorage, TransientStorage};
 
 use bitflags::bitflags;
 use nonmax::NonMaxU32;
-use primitives::{hardfork::SpecId, HashMap, StorageKey, StorageValue, U256};
+use primitives::{hardfork::SpecId, HashMap, StorageKey, StorageValue, B256, U256};
 use std::boxed::Box;
 
 /// Transaction id used to track when account or storage slot was touched/loaded into the journal.
@@ -89,6 +89,15 @@ pub struct Account {
     /// Original account info used by BAL, changed only on cold load by BAL.
     /// `None` means `Default::default()`, to avoid allocations.
     original_info: Option<Box<AccountInfo>>,
+
+    /// [EIP-8298] pending code hash and the bytecode behind it, recorded by `SETCODEFROM`.
+    ///
+    /// Transient: it is written to `info` when the top-level frame (or, for an account
+    /// under construction, its creation) ends successfully, and is never serialized.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pending_code: Option<Box<(B256, Bytecode)>>,
 }
 
 impl PartialEq for Account {
@@ -139,6 +148,27 @@ impl Account {
         } else {
             self.is_loaded_as_not_existing_not_touched()
         }
+    }
+
+    /// Returns the [EIP-8298] pending code hash and its bytecode, if any.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[inline]
+    pub fn pending_code(&self) -> Option<&(B256, Bytecode)> {
+        self.pending_code.as_deref()
+    }
+
+    /// Replaces the [EIP-8298] pending code, returning the previous one.
+    ///
+    /// Callers are responsible for journaling the change.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[inline]
+    pub fn replace_pending_code(
+        &mut self,
+        pending: Option<(B256, Bytecode)>,
+    ) -> Option<(B256, Bytecode)> {
+        core::mem::replace(&mut self.pending_code, pending.map(Box::new)).map(|b| *b)
     }
 
     /// Returns the original account info.
@@ -401,6 +431,7 @@ impl From<AccountInfo> for Account {
             transaction_id: TransactionId::ZERO,
             storage: HashMap::default(),
             status: AccountStatus::empty(),
+            pending_code: None,
         }
     }
 }
@@ -470,6 +501,7 @@ mod serde_impl {
                 storage,
                 transaction_id,
                 status,
+                pending_code: None,
             })
         }
     }

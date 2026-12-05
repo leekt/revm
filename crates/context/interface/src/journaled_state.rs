@@ -386,6 +386,46 @@ pub trait JournalTr {
         self.set_code_with_hash(address, code, hash);
     }
 
+    /// Returns whether `address` was created in the current transaction, i.e. whether
+    /// [EIP-6780] `SELFDESTRUCT` would delete it. In an [EIP-8141] frame transaction this
+    /// covers accounts created in any earlier frame. Unloaded accounts were not created.
+    ///
+    /// [EIP-6780]: https://eips.ethereum.org/EIPS/eip-6780
+    /// [EIP-8141]: https://eips.ethereum.org/EIPS/eip-8141
+    #[inline]
+    fn is_created_in_current_tx(&self, _address: Address) -> bool {
+        false
+    }
+
+    /// Returns the [EIP-8298] pending code hash of `address` and the bytecode behind it.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[inline]
+    fn pending_code(&self, _address: Address) -> Option<(B256, Bytecode)> {
+        None
+    }
+
+    /// Sets (or clears, with `None`) the [EIP-8298] pending code of a loaded account.
+    ///
+    /// The change is journaled and reverts with the enclosing checkpoint.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    #[inline]
+    fn set_pending_code(&mut self, _address: Address, _pending: Option<(B256, Bytecode)>) {}
+
+    /// Writes every [EIP-8298] pending code hash to its account and clears it.
+    ///
+    /// Must be called when a top-level frame ends without reverting or halting: the
+    /// frame of a transaction, each frame of an EIP-8141 frame transaction, or a system
+    /// call. [`Handler::last_frame_result`] does this for every frame it executes. A
+    /// pending hash equal to the account's code hash writes nothing. Each write is a
+    /// journaled code change, so an enclosing checkpoint can still revert it.
+    ///
+    /// [EIP-8298]: https://eips.ethereum.org/EIPS/eip-8298
+    /// [`Handler::last_frame_result`]: https://docs.rs/revm-handler/latest/revm_handler/trait.Handler.html#method.last_frame_result
+    #[inline]
+    fn apply_pending_codes(&mut self) {}
+
     /// Returns account code bytes and if address is cold loaded.
     #[inline]
     fn code(

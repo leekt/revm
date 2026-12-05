@@ -25,8 +25,7 @@ pub enum LoadError {
 /// Frame transactions decompose a transaction into frames that validate it,
 /// approve gas payment and execute user operations. The introspection opcodes
 /// (`TXPARAM`, `FRAMEPARAM`, `SIGPARAM`, `FRAMEDATALOAD`, `FRAMEDATACOPY`,
-/// `SIGDATACOPY`, `RECENTROOTREFLOAD`, `TXTRACE`, `TXDIFF`, and
-/// `EVENTDATACOPY`) read from this context; outside a frame transaction it is
+/// `SIGDATACOPY`, `TXTRACE`, and `EVENTDATACOPY`) read from this context; outside a frame transaction it is
 /// absent and those opcodes halt exceptionally.
 ///
 /// This context carries only the blob count, not the versioned hashes, and no
@@ -43,21 +42,21 @@ pub struct FrameTxContext {
     pub nonce: u64,
     /// Sender account nonce from the outer transaction pre-state (EIP-8250 0x0D).
     pub legacy_nonce: u64,
-    /// EIP-8250 nonce keys in envelope order. An empty list means the baseline
-    /// key set `[0]` (the legacy account nonce).
+    /// EIP-8250 nonce keys in envelope order. An empty list selects the legacy
+    /// account nonce; key 0 is an ordinary key.
     pub nonce_keys: Vec<U256>,
     /// State gas remaining in the currently executing frame, `TXPARAM(0x0C)`.
     pub state_gas_left: u64,
     /// Canonical signature hash, `TXPARAM(0x08)`.
     pub sig_hash: B256,
-    /// Maximum cost the payer may be charged, `TXPARAM(0x06)`.
-    pub max_cost: U256,
-    /// `TXPARAM(0x03)`.
+    /// `fees.max_priority_fee_per_gas`, `TXPARAM(0x03)`.
     pub max_priority_fee_per_gas: U256,
-    /// `TXPARAM(0x04)`.
-    pub max_fee_per_gas: U256,
-    /// `TXPARAM(0x05)`.
-    pub max_fee_per_blob_gas: U256,
+    /// Total wei fee budget `fees.max_fee`, `TXPARAM(0x04)`.
+    pub max_fee: U256,
+    /// Value reported by `GASPRICE`:
+    /// `base_fee_per_gas + max_priority_fee // max_gas`. Computed by the host;
+    /// a synthetic frame call's `max_fee_per_gas` must equal it.
+    pub gas_price: U256,
     /// Number of blob versioned hashes, `TXPARAM(0x07)`.
     pub blob_count: u64,
     /// Index of the frame currently executing, `TXPARAM(0x0A)`.
@@ -66,8 +65,6 @@ pub struct FrameTxContext {
     pub frames: Vec<FrameInfo>,
     /// Every signature entry in the transaction, in order.
     pub signatures: Vec<FrameSigInfo>,
-    /// Verified recent-root references in transaction order.
-    pub recent_root_references: Vec<FrameTxRecentRootReference>,
     /// Transaction-local state diff and event trace as of the current frame.
     pub trace: FrameTxTrace,
     /// Scopes `APPROVE` is permitted to grant, mirroring `frame.flags & 0x3`.
@@ -75,40 +72,21 @@ pub struct FrameTxContext {
     /// Scope `APPROVE` actually granted, or 0. Lets a caller assert what was
     /// approved rather than only that the frame did not revert.
     pub approved_scope: u64,
-    /// Frozen event snapshot and derived per-address lookup. This is rebuilt
-    /// when the context is prepared for a host and is never accepted from
-    /// serialized input.
+    /// Frozen event snapshot. This is rebuilt when the context is prepared for
+    /// a host and is never accepted from serialized input.
     #[doc(hidden)]
     #[cfg_attr(feature = "serde", serde(skip))]
     pub event_index: FrameTxEventIndex,
 }
 
 impl FrameTxContext {
-    /// Freezes event data, rebuilds derived lookups, and wraps this context for
-    /// cheap sharing.
+    /// Freezes event data and wraps this context for cheap sharing.
     ///
     /// Host implementations that supply frame contexts directly should use
     /// this method before returning the context from [`Host::frame_context`].
     pub fn into_shared(mut self) -> Arc<Self> {
         self.event_index.rebuild(&self.trace.events);
         Arc::new(self)
-    }
-
-    /// Returns the number of events emitted by `address`, or `None` if this
-    /// context has not had its derived event index prepared.
-    pub fn event_count_for_address(&self, address: Address) -> Option<usize> {
-        self.event_index.range(address).map(|range| range.len())
-    }
-
-    /// Maps an address-local event index to its global transaction event index.
-    pub fn event_global_index_for_address(
-        &self,
-        address: Address,
-        local_index: usize,
-    ) -> Option<usize> {
-        let range = self.event_index.range(address)?;
-        let index = range.start.checked_add(local_index)?;
-        (index < range.end).then(|| self.event_index.entries[index].1)
     }
 
     /// Returns the immutable event snapshot used by frame instructions, or
@@ -118,15 +96,13 @@ impl FrameTxContext {
     }
 }
 
-/// Frozen transaction events and their index, sorted by emitter and then global
-/// event index. Address lookups perform two binary partitions over `entries`.
+/// Frozen transaction events.
 ///
-/// Its fields are private so external data cannot construct a trusted index.
+/// Its field is private so external data cannot construct a trusted snapshot.
 /// Standard installation paths always rebuild it from [`FrameTxTrace::events`].
 #[derive(Clone, Debug, Default)]
 #[doc(hidden)]
 pub struct FrameTxEventIndex {
-    entries: Vec<(Address, usize)>,
     events: Option<Arc<[FrameTxEvent]>>,
 }
 
@@ -141,28 +117,7 @@ impl Eq for FrameTxEventIndex {}
 
 impl FrameTxEventIndex {
     fn rebuild(&mut self, events: &[FrameTxEvent]) {
-        let events: Arc<[FrameTxEvent]> = events.to_vec().into();
-        self.entries.clear();
-        self.entries.extend(
-            events
-                .iter()
-                .enumerate()
-                .map(|(index, event)| (event.address, index)),
-        );
-        self.entries
-            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        self.events = Some(events);
-    }
-
-    fn range(&self, address: Address) -> Option<core::ops::Range<usize>> {
-        self.events.as_ref()?;
-        let start = self
-            .entries
-            .partition_point(|(candidate, _)| *candidate < address);
-        let end = self
-            .entries
-            .partition_point(|(candidate, _)| *candidate <= address);
-        Some(start..end)
+        self.events = Some(events.to_vec().into());
     }
 }
 
@@ -183,7 +138,7 @@ pub struct FrameInfo {
     /// `FRAMEPARAM(0x09)`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub state_gas_limit: u64,
-    /// Frame mode: 0 DEFAULT, 1 VERIFY, 2 SENDER, 3 POST_TX.
+    /// Frame mode: 0 DEFAULT, 1 VERIFY, 2 SENDER, 3 ASSERT.
     pub mode: u8,
     /// Frame flags.
     pub flags: u8,
@@ -221,18 +176,6 @@ pub struct FrameSigInfo {
     pub signature: Bytes,
 }
 
-/// A verified EIP-8272 recent-root reference.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct FrameTxRecentRootReference {
-    /// Root source identifier.
-    pub source_id: B256,
-    /// Consensus slot containing the root.
-    pub slot: u64,
-    /// Opaque root committed by the source.
-    pub root: B256,
-}
-
 /// One net balance change, ordered by ascending address in [`FrameTxTrace`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -241,7 +184,7 @@ pub struct FrameTxBalanceDiff {
     pub address: Address,
     /// Balance at transaction start.
     pub before: U256,
-    /// Balance as of the POST_TX frame.
+    /// Balance as of the ASSERT frame.
     pub after: U256,
 }
 
@@ -255,37 +198,36 @@ pub struct FrameTxStorageDiff {
     pub key: StorageKey,
     /// Value at transaction start.
     pub before: StorageValue,
-    /// Value as of the POST_TX frame.
+    /// Value as of the ASSERT frame.
     pub after: StorageValue,
 }
 
-/// One newly deployed contract, ordered by ascending address in [`FrameTxTrace`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct FrameTxDeployedContract {
-    /// Deployed contract address.
-    pub address: Address,
-    /// Current non-empty, non-delegation code hash.
-    pub code_hash: B256,
-}
-
-/// Account-level nonce and code-hash diff used by direct lookups and flags.
+/// One net code-hash change, ordered by ascending address in [`FrameTxTrace`].
 ///
-/// Entries are ordered by ascending address. Balance and storage changes remain
-/// in their dedicated ordered vectors so their TXTRACE global indices are
-/// stable.
+/// A missing account counts as having the empty-code hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct FrameTxAccountDiff {
+pub struct FrameTxCodeDiff {
     /// Changed account.
     pub address: Address,
-    /// Whether the nonce differs from transaction pre-state. Nonce values are
-    /// deliberately not exposed.
-    pub nonce_changed: bool,
     /// Code hash at transaction start.
-    pub code_hash_before: B256,
-    /// Code hash as of the POST_TX frame.
-    pub code_hash_after: B256,
+    pub before: B256,
+    /// Code hash as of the ASSERT frame.
+    pub after: B256,
+}
+
+/// One net nonce change, ordered by ascending address in [`FrameTxTrace`].
+///
+/// A missing account counts as having nonce 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FrameTxNonceDiff {
+    /// Changed account.
+    pub address: Address,
+    /// Nonce at transaction start.
+    pub before: u64,
+    /// Nonce as of the ASSERT frame.
+    pub after: u64,
 }
 
 /// One event in transaction emission order.
@@ -300,10 +242,10 @@ pub struct FrameTxEvent {
     pub data: Bytes,
 }
 
-/// Precomputed EIP-7906 transaction trace for POST_TX introspection.
+/// Precomputed EIP-7906 transaction trace for ASSERT introspection.
 ///
-/// Hosts and tooling must provide `balance_diffs`, `account_diffs`, and
-/// `deployed_contracts` in strictly ascending address order, and
+/// Hosts and tooling must provide `balance_diffs`, `code_diffs`, and
+/// `nonce_diffs` in strictly ascending address order, and
 /// `storage_diffs` in ascending `(address, key)` order. `events` remain in
 /// emission order. Diff vectors contain net changes only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -313,10 +255,10 @@ pub struct FrameTxTrace {
     pub balance_diffs: Vec<FrameTxBalanceDiff>,
     /// Net storage changes.
     pub storage_diffs: Vec<FrameTxStorageDiff>,
-    /// Contracts deployed by the transaction.
-    pub deployed_contracts: Vec<FrameTxDeployedContract>,
-    /// Account-level nonce and code-hash changes.
-    pub account_diffs: Vec<FrameTxAccountDiff>,
+    /// Net code-hash changes.
+    pub code_diffs: Vec<FrameTxCodeDiff>,
+    /// Net nonce changes.
+    pub nonce_diffs: Vec<FrameTxNonceDiff>,
     /// Events in global transaction log order. [`FrameTxContext::into_shared`]
     /// freezes this source into the snapshot used by frame instructions.
     pub events: Vec<FrameTxEvent>,
@@ -375,6 +317,30 @@ pub trait Host {
 
     /// Returns whether state gas (EIP-8037) is enabled.
     fn is_amsterdam_eip8037_enabled(&self) -> bool;
+
+    /* EIP-8298 SETCODEFROM */
+
+    /// Returns whether EIP-8298 `SETCODEFROM` is active (opt-in flag and Prague or later).
+    ///
+    /// Defaults to `false`: the opcode then halts like an undefined instruction.
+    fn is_eip8298_enabled(&self) -> bool {
+        false
+    }
+
+    /// Returns whether a loaded `address` was created in the current transaction, i.e.
+    /// whether EIP-6780 `SELFDESTRUCT` would delete it.
+    fn is_created_in_current_tx(&self, _address: Address) -> bool {
+        false
+    }
+
+    /// Returns the EIP-8298 pending code hash of `address`, if any.
+    fn pending_code_hash(&self, _address: Address) -> Option<B256> {
+        None
+    }
+
+    /// Records `code` (whose hash is `hash`) as the EIP-8298 pending code of the loaded
+    /// `address`. The record is journaled and reverts with the calling frame.
+    fn set_pending_code(&mut self, _address: Address, _hash: B256, _code: state::Bytecode) {}
 
     /* EIP-8141 frame transaction */
 

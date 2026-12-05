@@ -21,6 +21,8 @@ pub mod host;
 pub mod i256;
 /// Memory operations (MLOAD, MSTORE, MSIZE, etc.).
 pub mod memory;
+/// EIP-8298 `SETCODEFROM` code adoption.
+pub mod setcodefrom;
 /// Stack operations (PUSH, POP, DUP, SWAP, etc.).
 pub mod stack;
 /// System information instructions (ADDRESS, CALLER, etc.).
@@ -183,9 +185,7 @@ const fn instruction_table_impl<WIRE: InterpreterTypes, H: Host>() -> Instructio
     table[FRAMEPARAM as usize] = Instruction::new(frame_tx::frameparam);
     table[SIGPARAM as usize] = Instruction::new(frame_tx::sigparam);
     table[SIGDATACOPY as usize] = Instruction::new(frame_tx::sigdatacopy);
-    table[RECENTROOTREFLOAD as usize] = Instruction::new(frame_tx::recentrootrefload);
     table[TXTRACE as usize] = Instruction::new(frame_tx::txtrace);
-    table[TXDIFF as usize] = Instruction::new(frame_tx::txdiff);
     table[EVENTDATACOPY as usize] = Instruction::new(frame_tx::eventdatacopy);
 
     table[KECCAK256 as usize] = Instruction::new(system::keccak256);
@@ -313,6 +313,7 @@ const fn instruction_table_impl<WIRE: InterpreterTypes, H: Host>() -> Instructio
     table[LOG2 as usize] = Instruction::new(host::log::<2, _>);
     table[LOG3 as usize] = Instruction::new(host::log::<3, _>);
     table[LOG4 as usize] = Instruction::new(host::log::<4, _>);
+    table[SETCODEFROM as usize] = Instruction::new(setcodefrom::setcodefrom);
 
     table[CREATE as usize] = Instruction::new(contract::create::<false, _, _>);
     table[CALL as usize] = Instruction::new(contract::call::<CALL, _, _>);
@@ -363,9 +364,7 @@ const fn gas_table_impl() -> GasTable {
 
     table[FRAMEDATACOPY as usize] = 3;
     table[SIGDATACOPY as usize] = 3;
-    table[RECENTROOTREFLOAD as usize] = 3;
-    table[TXTRACE as usize] = frame_tx::PROVISIONAL_TXTRACE_GAS;
-    table[TXDIFF as usize] = frame_tx::PROVISIONAL_TXTRACE_GAS;
+    table[TXTRACE as usize] = frame_tx::TXTRACE_GAS;
     table[EVENTDATACOPY as usize] = 3;
 
     table[KECCAK256 as usize] = gas::KECCAK256 as u16;
@@ -543,11 +542,8 @@ mod tests {
     }
 
     #[test]
-    fn combined_pfi_static_gas() {
-        let table = gas_table();
-        assert_eq!(table[RECENTROOTREFLOAD as usize], 3);
-        assert_eq!(table[TXTRACE as usize], 100);
-        assert_eq!(table[TXDIFF as usize], 100);
+    fn txtrace_static_gas_is_warm_storage_read() {
+        assert_eq!(gas_table()[TXTRACE as usize], 100);
     }
 
     #[test]
